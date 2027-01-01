@@ -1,0 +1,60 @@
+name: Build APK
+on:
+  workflow_dispatch:
+    inputs:
+      site_url:
+        description: HTTPS website URL
+        required: true
+        type: string
+      app_name:
+        description: Nama aplikasi
+        required: true
+        default: WebForge App
+        type: string
+      icon_style:
+        description: Warna ikon
+        required: true
+        type: choice
+        options: [blue, purple, green, dark, orange]
+        default: blue
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - name: Create Capacitor app and icon
+        env:
+          SITE_URL: ${{ inputs.site_url }}
+          APP_NAME: ${{ inputs.app_name }}
+          ICON_STYLE: ${{ inputs.icon_style }}
+        run: |
+          node --input-type=module -e "const u=new URL(process.env.SITE_URL);if(u.protocol!=='https:')process.exit(1)"
+          mkdir apk-project && cd apk-project && npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android sharp
+          mkdir -p www assets
+          printf '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script>location.replace(%s)</script></body></html>' "$(node -p 'JSON.stringify(process.env.SITE_URL)')" > www/index.html
+          node --input-type=module <<'NODE'
+          import sharp from 'sharp';
+          const colors={blue:'#2563eb',purple:'#7c3aed',green:'#16a34a',dark:'#171717',orange:'#ea580c'};
+          const c=colors[process.env.ICON_STYLE]||colors.blue;const letter=(process.env.APP_NAME[0]||'W').replace(/[<>&]/g,'W');
+          await sharp(Buffer.from(`<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg"><rect width="1024" height="1024" rx="200" fill="${c}"/><text x="512" y="690" text-anchor="middle" font-size="600" font-family="Arial" font-weight="bold" fill="white">${letter}</text></svg>`)).png().toFile('assets/icon.png');
+          NODE
+          npx cap init "$APP_NAME" com.webforge.generated --web-dir www
+          npx cap add android
+          node --input-type=module -e "import fs from 'node:fs';fs.writeFileSync('capacitor.config.json',JSON.stringify({appId:'com.webforge.generated',appName:process.env.APP_NAME,webDir:'www'}))"
+          mkdir -p android/app/src/main/res
+          npm install @capacitor/assets
+          npx capacitor-assets generate --android || true
+      - name: Build APK
+        run: cd apk-project/android && chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webforge-${{ github.run_number }}-debug-apk
+          path: apk-project/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
